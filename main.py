@@ -58,11 +58,15 @@ def menu():
 
     names = _scan()
     global _pending
-    _pending = {"i": None, "names": names}
+    _pending = {"i": None, "names": names, "lib": False}
     _draw(display, names)
 
-    while _pending["i"] is None:
+    while _pending["i"] is None and not _pending["lib"]:
         time.sleep_ms(50)
+    if _pending["lib"]:
+        import library
+        library.show(display, backlight, _touch)
+        return
     launcher.launch("apps." + names[_pending["i"]])
 
 
@@ -70,11 +74,14 @@ def _on_menu_touch(x, y):
     # Pin IRQ. Set a flag only. Do not draw, allocate, or reset here.
     if not _pending:
         return
+    if y >= 212:
+        _pending["lib"] = True
+        return
     names = _pending["names"]
     if not names:
         return
     row = (y - 28) // 24
-    if 0 <= row < len(names) and (32 + row * 24) <= 220:
+    if 0 <= row < len(names) and (32 + row * 24) <= 188:
         _pending["i"] = row
 
 
@@ -121,12 +128,14 @@ def _draw(display, names):
     display.clear(black)
     display.fill_rectangle(0, 0, 320, 24, yellow)
     display.draw_text8x8(8, 8, "Apps", black, background=yellow)
+    display.fill_rectangle(0, 212, 320, 28, yellow)
+    display.draw_text8x8(8, 220, "Library", black, background=yellow)
     if not names:
         display.draw_text8x8(8, 40, "No apps in /apps", white)
         return
     for i, name in enumerate(names):
         y = 32 + i * 24
-        if y > 220:
+        if y > 188:
             break
         display.draw_text8x8(8, y + 8, name[:_LABEL_MAX], white)
 

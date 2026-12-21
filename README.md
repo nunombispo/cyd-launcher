@@ -40,7 +40,7 @@ A crashing app does not stay selected. A Python exception returns you to the men
 
 A switch is a full boot, but the menu boot only turns the radio off. The 10 second STA cycle happens when you launch an app that uses `secrets.py`, not when you open the list. An app that owns the radio skips that wait. Home tears an AP down and does not join anything. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
 
-The menu is a text list. Eight names, 16 characters drawn. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so a long label is a heap problem, not a style problem. No icons, no paging.
+The menu is a text list. Seven names, 16 characters drawn, and a Library bar at `y >= 212`. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so a long label is a heap problem, not a style problem. No icons, no paging. The Library bar is the remote list, below.
 
 The microSD socket is unused. `cyd.display_setup` already owns both hardware SPI hosts. `SPI(1)` is the panel: SCK 14, MOSI 13, CS 15, DC 2, RST 16, backlight PWM on 21. `SPI(2)` is the touch: SCK 25, MOSI 32, MISO 39, CS 33, INT 36. On this chip `machine.SDCard` slot 2 is an SPI host (default pins SCK 18, CS 5, MISO 19, MOSI 23, which is the CYD socket) and that host cannot be shared. Mount the card while both objects are alive and the mount fails, or the panel or the touch loses its bus. Apps stay on the internal flash until the touch moves off `SPI(2)`.
 
@@ -63,9 +63,10 @@ The two-USB board inverts colours. Uncomment `display.invert(True)` after every 
 What you copy to the board is the repo root.
 
 ```
-boot.py           Wi-Fi, then return. Does not open the display.
+boot.py           Wi-Fi only when an app is launching. Does not open the display.
 main.py           Menu, or import the chosen module.
 launcher.py       RTC record, home, launch, BOOT irq.
+library.py        Remote list. Connects only after the Library bar is tapped.
 cyd.py            Display, touch, Wi-Fi helper.
 ili9341.py
 xpt2046.py
@@ -82,7 +83,7 @@ From this directory, after you have edited a device-local `secrets.py`:
 
 ```
 cp secrets.example.py secrets.py
-mpremote cp boot.py main.py launcher.py cyd.py ili9341.py xpt2046.py xglcd_font.py secrets.py :
+mpremote cp boot.py main.py launcher.py library.py cyd.py ili9341.py xpt2046.py xglcd_font.py secrets.py :
 mpremote mkdir :apps
 mpremote cp apps/__init__.py apps/tally.py :apps/
 mpremote reset
@@ -120,6 +121,18 @@ print(ap.ifconfig())
 `start_ap` drops STA first, so the AP can pick a channel. Home, or a crash that returns to the menu, runs `boot.py` again with an empty RTC record. That turns the AP off and shows the list. It does not join `secrets.py`. The next app that wants the upstream network connects on its own launch.
 
 If you want both, do not write the `.wifi` file. Let `boot.py` join upstream, then call `cyd.start_ap("cyd-setup", "change-me", drop_sta=False)`. The AP has to use the STA channel. Home still tears the AP down.
+
+## Remote list
+
+The apps you can download do not live in this repo. They live in a separate repo, `cyd-apps`, one `.py` per app plus `index.json`. This tree is the menu. That tree is the catalog. They change for different reasons, and a downloaded file should not be a commit here. It is not published yet.
+
+The board does not know that URL until you set `LIBRARY_URL` in `secrets.py`. Empty means the Library bar tells you to set it and does not connect. There is no built-in catalog.
+
+Tap Library. The menu connects, turns the panel off, and GETs the index. The panel comes back with up to seven names. A name that is already in `/apps` is marked `ok`. Tap one and it writes `/apps/<name>.py.tmp`, then renames. If that write fails, the previous file is put back. The new file is not imported in this process. Menu soft-resets, and you launch it from the local list the same way as `tally`.
+
+One file per app. A folder app is not in this version. The file has to be a single path segment ending in `.py`, and the body is capped at 48 KB. The index is capped at 8 KB. `draw_text8x8` still truncates the name to 16 characters.
+
+HTTP on a machine the board can reach is the path that works. From the catalog repo, `python3 -m http.server 8000`, then `LIBRARY_URL = "http://<that-lan-ip>:8000/index.json"`. Do not point it at `127.0.0.1` on a different computer. HTTPS is implemented, and the panel is released before the socket opens, because a TLS handshake on this chip is short of contiguous heap. I have not confirmed GitHub raw from a board. If that fails, serve the same files over HTTP on the LAN. The catalog apps assume this launcher is already on the board. They import `cyd` and `launcher`. They are not a second copy of the drivers.
 
 ## If the board wedges
 
