@@ -62,6 +62,21 @@ def begin(module_name, fails):
     return True
 
 
+def owns_radio(module_name):
+    """True when /apps/<name>.wifi contains 'own'. Data file, not an import."""
+    if not module_name or not module_name.startswith("apps."):
+        return False
+    top = module_name[5:].split(".")[0]
+    if not top.isidentifier():
+        return False
+    try:
+        with open("/apps/" + top + ".wifi") as fh:
+            mode = fh.read()
+    except OSError:
+        return False
+    return mode.strip().lower() == "own"
+
+
 def _go_home(_):
     home()
 

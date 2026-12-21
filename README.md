@@ -24,13 +24,13 @@ The classic CYD is an ESP32-WROOM with 4 MB of flash, 520 KB of SRAM, and no PSR
 
 A valid record increments the fail count and imports the module. If the import raises, the traceback overwrites `/crash.log`, the record is cleared, and the board soft-resets into the menu. If the board resets before that handler runs, the fail count is still there. Two of those and the name is dropped.
 
-A tap on the menu writes the name with a fail count of 0 and calls `machine.soft_reset()`. `machine.reset()` would drop the IP stack as well. Soft reset clears Python objects and most peripherals, and keeps the network at the IP layer. This chip can still come back with "Wifi Internal State Error", so `cyd.connect_wifi` turns the STA interface off and on, then waits up to 10 seconds. Every app switch pays that. Apps do not connect themselves.
+A tap on the menu writes the name with a fail count of 0 and calls `machine.soft_reset()`. `machine.reset()` would drop the IP stack as well. Soft reset clears Python objects and most peripherals, and keeps the network at the IP layer. That includes an access point a previous app started. `boot.py` turns both interfaces off before it decides. For a normal app it then calls `cyd.connect_wifi`, which cycles STA again because this chip can come back with "Wifi Internal State Error", and waits up to 10 seconds. Those apps do not connect themselves.
 
 ## Advantages
 
 The app is the only Python program loaded. It can take the framebuffer without the menu still sitting in the heap. You change a `.py` file and reset. No `mpy-cross`, no partition change, no second firmware.
 
-Wi-Fi lives in `boot.py`. A missing `secrets.py` does not block the menu. The connect fails, the list still draws.
+Wi-Fi for a normal app lives in `boot.py`. A missing `secrets.py` does not block the menu. The connect fails, the list still draws. An app that wants its own access point opts out of that connect. See below.
 
 You can leave an app without a serial cable. The contract is a Home bar at `y >= 212`. A short press on BOOT (GPIO 0) does the same thing: `launcher.home()` clears the record and soft-resets. The `Pin` is stored on the `launcher` module. A local that nobody references gets collected, and the IRQ goes with it.
 
@@ -38,7 +38,7 @@ A crashing app does not stay selected. A Python exception returns you to the men
 
 ## Disadvantages
 
-A switch is a full boot. You re-run `boot.py`, and the Wi-Fi cycle can take the whole 10 seconds even when the access point is up. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
+A switch back to the menu is a full boot. You re-run `boot.py`, and the STA cycle can take the whole 10 seconds even when the access point is up. An app that owns the radio skips that wait on the way in, and pays it on the way out, because Home tears the AP down and the menu joins `secrets.py` again. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
 
 The menu is a text list. Eight names, 16 characters drawn. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so a long label is a heap problem, not a style problem. No icons, no paging.
 
@@ -97,6 +97,29 @@ Top-level code runs on import. An `if __name__ == "__main__"` guard means the la
 Import what you need, call `gc.collect()`, then `cyd.display_setup(320, 240, rotation=90, touch_handler=...)`. The handler sets a flag. The loop calls `launcher.home()` when `y` was at least 212, or when you otherwise want the menu. Do not open `SPI(1)` or `SPI(2)`. Do not call `connect_wifi`.
 
 `apps/tally.py` is the smallest module that does this. It counts taps and draws a Home bar. No network, no font file.
+
+## An app that starts its own AP
+
+`boot.py` joins the network in `secrets.py` before the app runs, unless the app claims the radio. Soft reset does not turn an AP off, so leaving that to the app would also leave the AP broadcasting after Home.
+
+For `apps/portal.py` (or `apps/portal/__init__.py`), add `/apps/portal.wifi` containing only:
+
+```
+own
+```
+
+`boot.py` reads that file, turns STA and AP off, and does not connect. The app then starts the AP. Password stays in the app, or in a file you do not commit. Eight characters minimum, or pass no password for an open network.
+
+```python
+import cyd
+
+ap = cyd.start_ap("cyd-setup", "change-me")
+print(ap.ifconfig())
+```
+
+`start_ap` drops STA first, so the AP can pick a channel. Home, or a crash that returns to the menu, runs `boot.py` again with an empty RTC record. That turns the AP off and joins `secrets.py`.
+
+If you want both, do not write the `.wifi` file. Let `boot.py` join upstream, then call `cyd.start_ap("cyd-setup", "change-me", drop_sta=False)`. The AP has to use the STA channel. Home still tears the AP down.
 
 ## If the board wedges
 

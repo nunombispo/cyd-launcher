@@ -10,8 +10,16 @@ except Exception:
 gc.collect()
 
 try:
-    import secrets
     import cyd
-    cyd.connect_wifi(secrets.WIFI_SSID, secrets.WIFI_PASSWORD)
+    import launcher
+
+    # Soft reset keeps the radio. Drop a previous app's AP before deciding.
+    cyd.release_radio()
+    module_name, _fails = launcher.read()
+    if launcher.owns_radio(module_name):
+        print("wifi: app owns the radio")
+    else:
+        import secrets
+        cyd.connect_wifi(secrets.WIFI_SSID, secrets.WIFI_PASSWORD)
 except Exception as exc:
     print("wifi", exc)

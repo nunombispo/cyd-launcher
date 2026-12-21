@@ -28,7 +28,10 @@ def main():
     if module_name:
         if not launcher.begin(module_name, fails):
             _log(RuntimeError("gave up on " + module_name))
+            owned = launcher.owns_radio(module_name)
             launcher.clear()
+            if owned:
+                launcher.home()
         else:
             try:
                 _run(module_name)

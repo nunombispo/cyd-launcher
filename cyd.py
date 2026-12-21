@@ -120,6 +120,49 @@ def check_wifi_connected():
     return wlan.isconnected()
 
 
+def release_radio():
+    """Turn off AP and STA. Soft reset keeps the radio, so boot calls this
+    before it decides who owns the interface."""
+    for if_id in (network.AP_IF, network.STA_IF):
+        nic = network.WLAN(if_id)
+        try:
+            if nic.active():
+                nic.active(False)
+        except OSError:
+            pass
+    sleep(0.2)
+
+
+def start_ap(ssid, password="", drop_sta=True):
+    """Start an access point. The app calls this, not boot.py.
+
+    drop_sta=True (default) clears STA first so the AP can pick a channel.
+    Use that when the app owns the radio. Pass drop_sta=False to keep the
+    STA connection boot.py already made; the AP then has to use that channel.
+    """
+    if drop_sta:
+        release_radio()
+    else:
+        ap_if = network.WLAN(network.AP_IF)
+        try:
+            if ap_if.active():
+                ap_if.active(False)
+        except OSError:
+            pass
+        sleep(0.2)
+
+    ap = network.WLAN(network.AP_IF)
+    ap.active(True)
+    if password:
+        if len(password) < 8:
+            raise ValueError("AP password must be at least 8 characters")
+        auth = getattr(network, "AUTH_WPA_WPA2_PSK", network.AUTH_WPA2_PSK)
+        ap.config(essid=ssid, password=password, authmode=auth)
+    else:
+        ap.config(essid=ssid, authmode=network.AUTH_OPEN)
+    return ap
+
+
 def get_font():
     """Load and cache the font for reuse."""
     global _font_cache
