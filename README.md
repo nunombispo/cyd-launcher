@@ -18,7 +18,7 @@ The classic CYD is an ESP32-WROOM with 4 MB of flash, 520 KB of SRAM, and no PSR
 
 ## How a switch works
 
-`boot.py` runs on power-up and on every soft reset. It calls `esp32.bt_controller_mem_release()`, which returns about 40 KB on the original ESP32 if you are not using Bluetooth, then connects Wi-Fi if `secrets.py` exists. It has to return. It must not call `display_setup`. Globals from `boot.py` are still set when `main.py` starts, and a `Display` left there holds `SPI(1)`. The next `display_setup` would open that host again.
+`boot.py` runs on power-up and on every soft reset. It calls `esp32.bt_controller_mem_release()`, which returns about 40 KB on the original ESP32 if you are not using Bluetooth, then returns. It connects only when an app is about to start and that app did not claim the radio. The menu does not use the network, and launching an app soft-resets anyway, so a connect before the list would be wasted. It must not call `display_setup`. Globals from `boot.py` are still set when `main.py` starts, and a `Display` left there holds `SPI(1)`. The next `display_setup` would open that host again.
 
 `main.py` reads `RTC.memory()`. On the ESP32 that buffer is 2048 bytes and it survives a soft reset. It does not survive a power cycle, so a cold boot shows the menu. The record is four bytes of magic (`CYD1`), one fail-count byte, and a null-terminated module name, 64 bytes at most. The name is a module (`apps.tally`), not a path. The menu finds it with `os.listdir`. It does not import an app to read its title.
 
@@ -30,7 +30,7 @@ A tap on the menu writes the name with a fail count of 0 and calls `machine.soft
 
 The app is the only Python program loaded. It can take the framebuffer without the menu still sitting in the heap. You change a `.py` file and reset. No `mpy-cross`, no partition change, no second firmware.
 
-Wi-Fi for a normal app lives in `boot.py`. A missing `secrets.py` does not block the menu. The connect fails, the list still draws. An app that wants its own access point opts out of that connect. See below.
+Wi-Fi for a normal app is connected on the boot that launches it, not while the menu is on screen. A missing `secrets.py` does not block the menu. An app that wants its own access point opts out of that connect. See below.
 
 You can leave an app without a serial cable. The contract is a Home bar at `y >= 212`. A short press on BOOT (GPIO 0) does the same thing: `launcher.home()` clears the record and soft-resets. The `Pin` is stored on the `launcher` module. A local that nobody references gets collected, and the IRQ goes with it.
 
@@ -38,7 +38,7 @@ A crashing app does not stay selected. A Python exception returns you to the men
 
 ## Disadvantages
 
-A switch back to the menu is a full boot. You re-run `boot.py`, and the STA cycle can take the whole 10 seconds even when the access point is up. An app that owns the radio skips that wait on the way in, and pays it on the way out, because Home tears the AP down and the menu joins `secrets.py` again. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
+A switch is a full boot, but the menu boot only turns the radio off. The 10 second STA cycle happens when you launch an app that uses `secrets.py`, not when you open the list. An app that owns the radio skips that wait. Home tears an AP down and does not join anything. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
 
 The menu is a text list. Eight names, 16 characters drawn. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so a long label is a heap problem, not a style problem. No icons, no paging.
 
@@ -117,7 +117,7 @@ ap = cyd.start_ap("cyd-setup", "change-me")
 print(ap.ifconfig())
 ```
 
-`start_ap` drops STA first, so the AP can pick a channel. Home, or a crash that returns to the menu, runs `boot.py` again with an empty RTC record. That turns the AP off and joins `secrets.py`.
+`start_ap` drops STA first, so the AP can pick a channel. Home, or a crash that returns to the menu, runs `boot.py` again with an empty RTC record. That turns the AP off and shows the list. It does not join `secrets.py`. The next app that wants the upstream network connects on its own launch.
 
 If you want both, do not write the `.wifi` file. Let `boot.py` join upstream, then call `cyd.start_ap("cyd-setup", "change-me", drop_sta=False)`. The AP has to use the STA channel. Home still tears the AP down.
 
