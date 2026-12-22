@@ -6,6 +6,8 @@ import os
 import time
 
 MAX_APP = 48 * 1024
+MAX_APP_TOTAL = 128 * 1024
+MAX_FILES = 8
 MAX_INDEX = 8 * 1024
 MAX_REDIRECTS = 3
 _HEADER_LIMIT = 2048
@@ -52,21 +54,236 @@ def parse_url(url):
     return scheme, host, port, path
 
 
-def join_file(index_url, filename):
-    """File URL next to the index. filename is one path segment."""
-    if not filename or "/" in filename or "\\" in filename or filename.startswith("."):
+def _safe_rel(filename):
+    """Relative catalog path. No URL, no .., no hidden segment."""
+    if not filename or filename.startswith("/") or "\\" in filename or ":" in filename:
         raise ValueError("bad file")
-    if not filename.endswith(".py"):
-        raise ValueError("not a py file")
+    parts = filename.split("/")
+    if len(parts) > 4:
+        raise ValueError("bad file")
+    for part in parts:
+        if not part or part in (".", "..") or part.startswith("."):
+            raise ValueError("bad file")
+        if part.endswith(".mpy"):
+            raise ValueError("no mpy")
+    return parts
+
+
+def join_file(index_url, filename):
+    """Path relative to the index directory. Not a URL."""
+    _safe_rel(filename)
     base = index_url.split("?", 1)[0]
     slash = base.rfind("/")
     if slash < 0:
         raise ValueError("bad index url")
-    return base[:slash + 1] + filename
+    return base[: slash + 1] + filename
+
+
+def app_files(item):
+    """files list, or the older single file key. None if the entry is unusable."""
+    files = item.get("files")
+    if files is None and isinstance(item.get("file"), str):
+        files = [item["file"]]
+    if not isinstance(files, list) or not files or len(files) > MAX_FILES:
+        return None
+    cleaned = []
+    for filename in files:
+        if not isinstance(filename, str):
+            return None
+        try:
+            _safe_rel(filename)
+        except ValueError:
+            return None
+        cleaned.append(filename)
+    if len(set(cleaned)) != len(cleaned):
+        return None
+    return cleaned
+
+
+def app_kind(name, files):
+    """module is name.py. package is name/__init__.py plus other files under name/. name.wifi is optional."""
+    wifi = name + ".wifi"
+    rest = [filename for filename in files if filename != wifi]
+    if not rest:
+        raise ValueError("no app file")
+    if rest == [name + ".py"]:
+        return "module"
+    init = name + "/__init__.py"
+    if init not in rest:
+        raise ValueError("no __init__.py")
+    prefix = name + "/"
+    for filename in rest:
+        if not filename.startswith(prefix):
+            raise ValueError("bad file")
+    return "package"
+
+
+def _is_dir(path):
+    try:
+        os.listdir(path)
+    except OSError:
+        return False
+    return True
+
+
+def _exists(path):
+    try:
+        os.stat(path)
+    except OSError:
+        return False
+    return True
+
+
+def _rmtree(path):
+    try:
+        names = os.listdir(path)
+    except OSError:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    for entry in names:
+        _rmtree(path + "/" + entry)
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def _mkdirs(path):
+    cur = ""
+    for part in path.split("/"):
+        if not part:
+            cur = "/"
+            continue
+        cur = (cur + part) if cur == "/" else (cur + "/" + part)
+        if cur == "/":
+            continue
+        try:
+            os.mkdir(cur)
+        except OSError:
+            pass
+
+
+def stage_root(apps_dir="/apps"):
+    return apps_dir + "/.incoming"
+
+
+def abort_stage(apps_dir="/apps"):
+    _rmtree(stage_root(apps_dir))
+
+
+def stage_file(filename, data, apps_dir="/apps"):
+    """Write one downloaded file under .incoming. The menu skips that name."""
+    _safe_rel(filename)
+    if not data or len(data) > MAX_APP:
+        raise ValueError("too big")
+    if filename.endswith(".py") and data[:1] == b"<":
+        raise ValueError("not python")
+    path = stage_root(apps_dir) + "/" + filename
+    _mkdirs(path[: path.rfind("/")])
+    tmp = path + ".tmp"
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.rename(tmp, path)
+
+
+def _move_aside(path, bak):
+    if not _exists(path):
+        return False
+    _rmtree(bak)
+    os.rename(path, bak)
+    return True
+
+
+def _restore(path, bak, moved):
+    if not moved:
+        return
+    if _exists(path):
+        _rmtree(path)
+    try:
+        os.rename(bak, path)
+    except OSError:
+        pass
+
+
+def commit_app(name, files, apps_dir="/apps"):
+    """Swap the staged app into place. A failed swap puts the previous app back."""
+    if not name.isidentifier():
+        raise ValueError("bad name")
+    kind = app_kind(name, files)
+    incoming = stage_root(apps_dir)
+    py_path = apps_dir + "/" + name + ".py"
+    dir_path = apps_dir + "/" + name
+    wifi_path = apps_dir + "/" + name + ".wifi"
+    py_bak = py_path + ".bak"
+    dir_bak = dir_path + ".bak"
+    wifi_bak = wifi_path + ".bak"
+    moved_py = moved_dir = moved_wifi = False
+    placed_py = placed_dir = placed_wifi = False
+    try:
+        moved_py = _move_aside(py_path, py_bak)
+        moved_dir = _move_aside(dir_path, dir_bak)
+        moved_wifi = _move_aside(wifi_path, wifi_bak)
+        if kind == "module":
+            os.rename(incoming + "/" + name + ".py", py_path)
+            placed_py = True
+        else:
+            os.rename(incoming + "/" + name, dir_path)
+            placed_dir = True
+        if (name + ".wifi") in files:
+            os.rename(incoming + "/" + name + ".wifi", wifi_path)
+            placed_wifi = True
+    except OSError:
+        if placed_py:
+            try:
+                os.remove(py_path)
+            except OSError:
+                pass
+        if placed_dir:
+            _rmtree(dir_path)
+        if placed_wifi:
+            try:
+                os.remove(wifi_path)
+            except OSError:
+                pass
+        _restore(py_path, py_bak, moved_py)
+        _restore(dir_path, dir_bak, moved_dir)
+        _restore(wifi_path, wifi_bak, moved_wifi)
+        raise
+    for bak in (py_bak, dir_bak, wifi_bak):
+        _rmtree(bak)
+    abort_stage(apps_dir)
+
+
+def install_remote(index_url, name, files):
+    """Fetch every file with the panel off, then swap. One failure leaves the old app."""
+    app_kind(name, files)
+    abort_stage()
+    _release_panel()
+    try:
+        total = 0
+        for filename in files:
+            body = fetch(join_file(index_url, filename), MAX_APP)
+            total += len(body)
+            if total > MAX_APP_TOTAL:
+                raise ValueError("too big")
+            stage_file(filename, body)
+            del body
+            gc.collect()
+        commit_app(name, files)
+    finally:
+        abort_stage()
+        _setup()
 
 
 def parse_index(text):
-    """List of {name, file}. Skips entries that are not one .py file."""
+    """List of {name, files}. Skips an entry whose paths are not one app."""
     data = json.loads(text)
     apps = data.get("apps") if isinstance(data, dict) else None
     if not isinstance(apps, list):
@@ -77,71 +294,21 @@ def parse_index(text):
         if not isinstance(item, dict):
             continue
         name = item.get("name")
-        filename = item.get("file")
         if not isinstance(name, str) or not name.isidentifier():
             continue
-        if not isinstance(filename, str):
+        files = app_files(item)
+        if not files:
             continue
         try:
-            join_file("http://h/index.json", filename)
+            app_kind(name, files)
         except ValueError:
             continue
         if name in seen:
             continue
         seen[name] = True
-        found.append({"name": name, "file": filename})
+        found.append({"name": name, "files": files})
     found.sort(key=lambda item: item["name"])
     return found
-
-
-def install_app(name, data, apps_dir="/apps"):
-    """Write data to apps_dir/name.py via a temp file. A failed write leaves the old file."""
-    if not name.isidentifier():
-        raise ValueError("bad name")
-    if not data or len(data) > MAX_APP:
-        raise ValueError("too big")
-    if data[:1] == b"<":
-        raise ValueError("not python")
-    try:
-        os.listdir(apps_dir + "/" + name)
-    except OSError:
-        pass
-    else:
-        raise ValueError("name is a folder")
-    path = apps_dir + "/" + name + ".py"
-    tmp = path + ".tmp"
-    bak = path + ".bak"
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-    try:
-        os.remove(bak)
-    except OSError:
-        pass
-    existed = True
-    try:
-        os.stat(path)
-    except OSError:
-        existed = False
-    if existed:
-        os.rename(path, bak)
-    try:
-        os.rename(tmp, path)
-    except OSError:
-        if existed:
-            try:
-                os.rename(bak, path)
-            except OSError:
-                pass
-        raise
-    if existed:
-        try:
-            os.remove(bak)
-        except OSError:
-            pass
 
 
 def _sendall(sock, data):
@@ -277,11 +444,9 @@ def fetch(url, limit=MAX_APP):
 
 
 def _installed(name):
-    try:
-        os.stat("/apps/" + name + ".py")
-    except OSError:
-        return False
-    return True
+    if _exists("/apps/" + name + ".py"):
+        return True
+    return _exists("/apps/" + name + "/__init__.py")
 
 
 def _on_touch(x, y):
@@ -454,9 +619,7 @@ def show(display, backlight, touch):
         item = apps[row]
         _draw_message(_panel[0], "Library", "Installing " + item["name"])
         try:
-            file_url = join_file(url, item["file"])
-            body = _fetch_offscreen(file_url, MAX_APP)
-            install_app(item["name"], body)
+            install_remote(url, item["name"], item["files"])
         except Exception as exc:
             print("library", item["name"], exc)
             _draw_list(_panel[0], apps, str(exc)[:16] or "failed")

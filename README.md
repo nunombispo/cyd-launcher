@@ -124,13 +124,13 @@ If you want both, do not write the `.wifi` file. Let `boot.py` join upstream, th
 
 ## Remote list
 
-The apps you can download do not live in this repo. They live in a separate repo, `cyd-apps`, one `.py` per app plus `index.json`. This tree is the menu. That tree is the catalog. They change for different reasons, and a downloaded file should not be a commit here. It is not published yet.
+The apps you can download do not live in this repo. They live in a separate repo, `cyd-apps`, plus `index.json`. This tree is the menu. That tree is the catalog. They change for different reasons, and a downloaded file should not be a commit here. It is not published yet.
 
 The board does not know that URL until you set `LIBRARY_URL` in `secrets.py`. Empty means the Library bar tells you to set it and does not connect. There is no built-in catalog.
 
-Tap Library. The menu connects, turns the panel off, and GETs the index. The panel comes back with up to seven names. A name that is already in `/apps` is marked `ok`. Tap one and it writes `/apps/<name>.py.tmp`, then renames. If that write fails, the previous file is put back. The new file is not imported in this process. Menu soft-resets, and you launch it from the local list the same way as `tally`.
+Tap Library. The menu connects, turns the panel off, and GETs the index. The panel comes back with up to seven names. A name that is already in `/apps` is marked `ok`. Tap one and it fetches every path in that entry into `/apps/.incoming`, then swaps the old app out. A one-file app lands as `/apps/<name>.py`. A folder app lands as `/apps/<name>/` with `__init__.py` inside. If a fetch fails, the previous app stays. The new files are not imported in this process. Menu soft-resets, and you launch it from the local list the same way as `tally`.
 
-One file per app. A folder app is not in this version. The file has to be a single path segment ending in `.py`, and the body is capped at 48 KB. The index is capped at 8 KB. `draw_text8x8` still truncates the name to 16 characters.
+An entry is either `name.py` or a folder of files under `name/`, plus an optional `name.wifi`. Eight files, 48 KB each, 128 KB for the app. The index is capped at 8 KB. `draw_text8x8` still truncates the name to 16 characters.
 
 HTTP on a machine the board can reach is the path that works. From the catalog repo, `python3 -m http.server 8000`, then `LIBRARY_URL = "http://<that-lan-ip>:8000/index.json"`. Do not point it at `127.0.0.1` on a different computer. HTTPS is implemented, and the panel is released before the socket opens, because a TLS handshake on this chip is short of contiguous heap. I have not confirmed GitHub raw from a board. If that fails, serve the same files over HTTP on the LAN. The catalog apps assume this launcher is already on the board. They import `cyd` and `launcher`. They are not a second copy of the drivers.
 
