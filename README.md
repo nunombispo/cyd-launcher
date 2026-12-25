@@ -2,11 +2,11 @@
 
 A menu for MicroPython apps on the Cheap Yellow Display (ESP32-2432S028). It lists the apps under `/apps`, and under `/sd/apps` when a microSD card is mounted, writes the one you tap into RTC memory, and soft-resets. `main.py` then imports that app and nothing else. The menu is not in RAM while the app runs. The launcher never touches the network.
 
-Stock `ESP32_GENERIC` firmware. Every file here is plain `.py`. No `.mpy`, no frozen module, no board-specific build.
+Every file here is plain `.py` that runs on stock `ESP32_GENERIC` firmware.
 
 ## Why
 
-I wanted several MicroPython programs on one CYD, and a way to pick one from the touchscreen. I did not want a custom firmware, and I did not want compiled libraries. The board has to run the same `.py` files I can edit from the REPL.
+I wanted several MicroPython programs on one CYD, and a way to pick one from the touchscreen. I did not want a custom firmware or compiled libraries. The board has to run the same `.py` files I can edit from the REPL.
 
 The classic CYD is an ESP32-WROOM with 4 MB of flash, 520 KB of SRAM, and no PSRAM. A 320×240 RGB565 frame is 153600 bytes. A menu that stays loaded while an app also draws is fighting for a heap that is already short. That rules out the projects that assume a bigger machine. MicroPythonOS does not list this board, and it wants its own firmware. The LVGL MicroPython builds published for this panel assume PSRAM.
 
@@ -22,17 +22,17 @@ The classic CYD is an ESP32-WROOM with 4 MB of flash, 520 KB of SRAM, and no PSR
 
 `main.py` reads `RTC.memory()`. On the ESP32 that buffer is 2048 bytes and it survives a soft reset. It does not survive a power cycle, so a cold boot shows the menu. The record is four bytes of magic (`CYD2`), one fail-count byte, and a null-terminated token, 64 bytes at most. The token is the app name (`tally`), or `sd:tally` when the app launches from the card. The menu finds apps with `os.listdir`. It does not import an app to read its title.
 
-Launching does not import `apps.<name>`. `launcher.prepare()` changes the working directory to the app root, `/apps` or `/sd/apps`, puts that root first on `sys.path`, and keeps `/` behind it, so the board helpers resolve from the flash root. Then `main.py` imports the bare name.
+At launch, `launcher.prepare()` changes the working directory to the app root, `/apps` or `/sd/apps`, puts that root first on `sys.path`, and keeps `/` behind it, so the board helpers resolve from the flash root. Then `main.py` imports the bare name.
 
 A valid record increments the fail count and imports the app. If the import raises, the traceback overwrites `/crash.log`, the record is cleared, and the board soft-resets into the menu. If the board resets before that handler runs, the fail count is still there. Two of those and the name is dropped.
 
-A tap on the menu writes the token with a fail count of 0 and calls `machine.soft_reset()`. `machine.reset()` would drop the radio state as well. Soft reset clears Python objects, filesystem mounts, and most peripherals, and keeps the radio powered. That includes an access point a previous app started. `boot.py` turns both interfaces off before anything else runs.
+A tap on the menu writes the token with a fail count of 0 and calls `machine.soft_reset()`. `machine.reset()` would drop the radio state as well. Soft reset clears Python objects, filesystem mounts, and most peripherals, and keeps the radio powered. `boot.py` turns both interfaces off before anything else runs.
 
 ## Advantages
 
-The app is the only Python program loaded. It can take the framebuffer without the menu still sitting in the heap. You change a `.py` file and reset. No `mpy-cross`, no partition change, no second firmware.
+The app is the only Python program loaded. It can take the framebuffer without the menu still sitting in the heap. You change a `.py` file and reset, and nothing gets compiled first.
 
-The launcher never opens a network connection, and there is no credentials file to create before the menu works. An app that wants Wi-Fi connects itself; an app that wants its own access point starts it the same way. See below.
+The launcher never opens a network connection, and there is no credentials file to create before the menu works. An app that wants Wi-Fi connects itself, after its screen is up.
 
 You can leave an app without a serial cable. The contract is a Home bar at `y >= 212`. A short press on BOOT (GPIO 0) does the same thing: `launcher.home()` clears the record and soft-resets. The `Pin` is stored on the `launcher` module. A local that nobody references gets collected, and the IRQ goes with it.
 
@@ -42,7 +42,7 @@ A crashing app does not stay selected. A Python exception returns you to the men
 
 A switch is a full boot. The menu boot only turns the radio off and stops; there is no network wait anywhere in the launcher. An app that needs Wi-Fi pays the connect itself, with its own credentials, while its screen is already up. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
 
-The menu is a text list. Eight names, 16 characters drawn. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so a long label is a heap problem, not a style problem. No icons, no paging.
+The menu is a text list. Eight names, 16 characters drawn. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so every extra character in a label costs heap. The list has no icons and no paging.
 
 The microSD socket runs on a bit-banged SPI because the touch owns the last hardware SPI host. Expect a fraction of hardware SPI speed, and about a second of extra boot while the mount attempt fails on an empty slot. The card path has not been near a board.
 
@@ -62,9 +62,9 @@ The two-USB board inverts colours. Uncomment `display.invert(True)` after every 
 
 ## Storage
 
-An app is `apps/<name>.py` or `apps/<name>/__init__.py`, plus any extra files it needs under `apps/<name>/`. The name has to be a Python identifier; anything else is skipped, and so are dotfiles and `<name>.wifi` markers. There is no `__init__.py` at the root of `/apps` and the launcher does not need one: the record stores the bare name, and `launcher.prepare()` puts the app root on `sys.path` at launch.
+An app is `apps/<name>.py` or `apps/<name>/__init__.py`, plus any extra files it needs under `apps/<name>/`. The name has to be a Python identifier; anything else is skipped, and so are dotfiles. There is no `__init__.py` at the root of `/apps` and the launcher does not need one: the record stores the bare name, and `launcher.prepare()` puts the app root on `sys.path` at launch.
 
-The microSD socket is CS 5, SCK 18, MISO 19, MOSI 23. Those are the VSPI controller's own pins, and the touch driver holds that controller at pins 25/32/39, so `machine.SDCard` cannot run while the touch is up. `cyd.mount_sd()` drives the socket with `machine.SoftSPI` instead, which toggles the pads directly and needs no controller. The card has to be FAT-formatted. Card apps live in `/sd/apps` with the same layout as `/apps`. A name that exists in both places launches from flash.
+The microSD socket is CS 5, SCK 18, MISO 19, MOSI 23. Those pins belong to the VSPI controller, and the touch driver holds that controller at pins 25/32/39, so `machine.SDCard` cannot run while the touch is up. `cyd.mount_sd()` drives the socket with `machine.SoftSPI` instead, which toggles the pads directly and needs no controller. The card has to be FAT-formatted. Card apps live in `/sd/apps` with the same layout as `/apps`. A name that exists in both places launches from flash.
 
 Soft reset drops a mount, so `main.py` remounts at every boot: once for the menu scan, and again before a card app imports. The pin map is the one CYD projects publish. None of the SD path has run on a board.
 
@@ -95,7 +95,7 @@ mpremote cp apps/tally.py :apps/
 mpremote reset
 ```
 
-No `secrets.py`, no credentials, nothing to edit first. Updating from an older copy: the record magic changed from `CYD1` to `CYD2`, so the first boot shows the menu and drops whatever the old record selected.
+There is no credentials file to create or edit first. Updating from an older copy: the record magic changed from `CYD1` to `CYD2`, so the first boot shows the menu and drops whatever the old record selected.
 
 ## Writing an app
 
@@ -105,28 +105,7 @@ Import what you need, call `gc.collect()`, then `cyd.display_setup(320, 240, rot
 
 An app that wants Wi-Fi calls `cyd.connect_wifi(ssid, password)` itself, after `display_setup`. That helper cycles the STA interface off and on first, because a soft reset can leave this chip with "Wifi Internal State Error". Keep the credentials in a file you do not commit. The launcher has no network code of its own.
 
-`apps/tally.py` is the smallest module that does this. It counts taps and draws a Home bar. No network, no font file.
-
-## An app that starts its own AP
-
-The launcher never joins a network, so the radio is idle when the app starts. The app calls `cyd.start_ap` itself. What marks an AP app is `/apps/<name>.wifi` (or `/sd/apps/<name>.wifi`) containing only:
-
-```
-own
-```
-
-That file is data, not an import. `launcher.owns_radio()` reads it when an app crashes twice: the give-up path then calls `launcher.home()`, whose soft reset runs `boot.py`, and `release_radio()` takes the AP down. Without the file, a crashed AP app falls back to the menu with the AP still up until the next reset.
-
-Password stays in the app, or in a file you do not commit. Eight characters minimum, or pass no password for an open network.
-
-```python
-import cyd
-
-ap = cyd.start_ap("cyd-setup", "change-me")
-print(ap.ifconfig())
-```
-
-If the app also wants upstream Wi-Fi, it connects STA itself first and then calls `cyd.start_ap("cyd-setup", "change-me", drop_sta=False)`. The AP then has to use the STA channel. Home tears both down.
+`apps/tally.py` is the smallest module that does this. It counts taps and draws a Home bar.
 
 ## If the board wedges
 

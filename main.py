@@ -33,10 +33,7 @@ def main():
     if token:
         if not launcher.begin(token, fails):
             _log(RuntimeError("gave up on " + token))
-            owned = launcher.owns_radio(token)
             launcher.clear()
-            if owned:
-                launcher.home()
         else:
             try:
                 _run(token)

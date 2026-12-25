@@ -78,26 +78,6 @@ def begin(token, fails):
     return True
 
 
-def owns_radio(token):
-    """True when <apps>/<name>.wifi contains 'own'. Data file, not an import.
-
-    The launcher never connects, so this only marks an app whose access point
-    the give-up path has to tear down through home().
-    """
-    if not token:
-        return False
-    from_card, name = parse(token)
-    if not name.isidentifier():
-        return False
-    base = SD_APPS_DIR if from_card else APPS_DIR
-    try:
-        with open(base + "/" + name + ".wifi") as fh:
-            mode = fh.read()
-    except OSError:
-        return False
-    return mode.strip().lower() == "own"
-
-
 def prepare(token):
     """Point imports at the app's root. Call after any SD mount, before import."""
     import os
