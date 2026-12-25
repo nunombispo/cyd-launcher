@@ -1,6 +1,6 @@
 # CYD Launcher
 
-A menu for MicroPython apps on the Cheap Yellow Display (ESP32-2432S028). It lists the modules under `/apps`, writes the one you tap into RTC memory, and soft-resets. `main.py` then imports that module and nothing else. The menu is not in RAM while the app runs.
+A menu for MicroPython apps on the Cheap Yellow Display (ESP32-2432S028). It lists the apps under `/apps`, and under `/sd/apps` when a microSD card is mounted, writes the one you tap into RTC memory, and soft-resets. `main.py` then imports that app and nothing else. The menu is not in RAM while the app runs. The launcher never touches the network.
 
 Stock `ESP32_GENERIC` firmware. Every file here is plain `.py`. No `.mpy`, no frozen module, no board-specific build.
 
@@ -18,19 +18,21 @@ The classic CYD is an ESP32-WROOM with 4 MB of flash, 520 KB of SRAM, and no PSR
 
 ## How a switch works
 
-`boot.py` runs on power-up and on every soft reset. It calls `esp32.bt_controller_mem_release()`, which returns about 40 KB on the original ESP32 if you are not using Bluetooth, then returns. It connects only when an app is about to start and that app did not claim the radio. The menu does not use the network, and launching an app soft-resets anyway, so a connect before the list would be wasted. It must not call `display_setup`. Globals from `boot.py` are still set when `main.py` starts, and a `Display` left there holds `SPI(1)`. The next `display_setup` would open that host again.
+`boot.py` runs on power-up and on every soft reset. It calls `esp32.bt_controller_mem_release()`, which returns about 40 KB on the original ESP32 if you are not using Bluetooth, calls `cyd.release_radio()`, and returns. It does not connect to anything. It must not call `display_setup`. Globals from `boot.py` are still set when `main.py` starts, and a `Display` left there holds `SPI(1)`. The next `display_setup` would open that host again.
 
-`main.py` reads `RTC.memory()`. On the ESP32 that buffer is 2048 bytes and it survives a soft reset. It does not survive a power cycle, so a cold boot shows the menu. The record is four bytes of magic (`CYD1`), one fail-count byte, and a null-terminated module name, 64 bytes at most. The name is a module (`apps.tally`), not a path. The menu finds it with `os.listdir`. It does not import an app to read its title.
+`main.py` reads `RTC.memory()`. On the ESP32 that buffer is 2048 bytes and it survives a soft reset. It does not survive a power cycle, so a cold boot shows the menu. The record is four bytes of magic (`CYD2`), one fail-count byte, and a null-terminated token, 64 bytes at most. The token is the app name (`tally`), or `sd:tally` when the app launches from the card. The menu finds apps with `os.listdir`. It does not import an app to read its title.
 
-A valid record increments the fail count and imports the module. If the import raises, the traceback overwrites `/crash.log`, the record is cleared, and the board soft-resets into the menu. If the board resets before that handler runs, the fail count is still there. Two of those and the name is dropped.
+Launching does not import `apps.<name>`. `launcher.prepare()` changes the working directory to the app root, `/apps` or `/sd/apps`, puts that root first on `sys.path`, and keeps `/` behind it, so the board helpers resolve from the flash root. Then `main.py` imports the bare name.
 
-A tap on the menu writes the name with a fail count of 0 and calls `machine.soft_reset()`. `machine.reset()` would drop the IP stack as well. Soft reset clears Python objects and most peripherals, and keeps the network at the IP layer. That includes an access point a previous app started. `boot.py` turns both interfaces off before it decides. For a normal app it then calls `cyd.connect_wifi`, which cycles STA again because this chip can come back with "Wifi Internal State Error", and waits up to 10 seconds. Those apps do not connect themselves.
+A valid record increments the fail count and imports the app. If the import raises, the traceback overwrites `/crash.log`, the record is cleared, and the board soft-resets into the menu. If the board resets before that handler runs, the fail count is still there. Two of those and the name is dropped.
+
+A tap on the menu writes the token with a fail count of 0 and calls `machine.soft_reset()`. `machine.reset()` would drop the radio state as well. Soft reset clears Python objects, filesystem mounts, and most peripherals, and keeps the radio powered. That includes an access point a previous app started. `boot.py` turns both interfaces off before anything else runs.
 
 ## Advantages
 
 The app is the only Python program loaded. It can take the framebuffer without the menu still sitting in the heap. You change a `.py` file and reset. No `mpy-cross`, no partition change, no second firmware.
 
-Wi-Fi for a normal app is connected on the boot that launches it, not while the menu is on screen. A missing `secrets.py` does not block the menu. An app that wants its own access point opts out of that connect. See below.
+The launcher never opens a network connection, and there is no credentials file to create before the menu works. An app that wants Wi-Fi connects itself; an app that wants its own access point starts it the same way. See below.
 
 You can leave an app without a serial cable. The contract is a Home bar at `y >= 212`. A short press on BOOT (GPIO 0) does the same thing: `launcher.home()` clears the record and soft-resets. The `Pin` is stored on the `launcher` module. A local that nobody references gets collected, and the IRQ goes with it.
 
@@ -38,11 +40,11 @@ A crashing app does not stay selected. A Python exception returns you to the men
 
 ## Disadvantages
 
-A switch is a full boot, but the menu boot only turns the radio off. The 10 second STA cycle happens when you launch an app that uses `secrets.py`, not when you open the list. An app that owns the radio skips that wait. Home tears an AP down and does not join anything. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
+A switch is a full boot. The menu boot only turns the radio off and stops; there is no network wait anywhere in the launcher. An app that needs Wi-Fi pays the connect itself, with its own credentials, while its screen is already up. There is no in-process return that keeps your variables. The RTC record is the only app state that crosses a launch.
 
-The menu is a text list. Seven names, 16 characters drawn, and a Library bar at `y >= 212`. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so a long label is a heap problem, not a style problem. No icons, no paging. The Library bar is the remote list, below.
+The menu is a text list. Eight names, 16 characters drawn. `draw_text8x8` allocates `len(text) * 128` bytes for the glyph buffer, so a long label is a heap problem, not a style problem. No icons, no paging.
 
-The microSD socket is unused. `cyd.display_setup` already owns both hardware SPI hosts. `SPI(1)` is the panel: SCK 14, MOSI 13, CS 15, DC 2, RST 16, backlight PWM on 21. `SPI(2)` is the touch: SCK 25, MOSI 32, MISO 39, CS 33, INT 36. On this chip `machine.SDCard` slot 2 is an SPI host (default pins SCK 18, CS 5, MISO 19, MOSI 23, which is the CYD socket) and that host cannot be shared. Mount the card while both objects are alive and the mount fails, or the panel or the touch loses its bus. Apps stay on the internal flash until the touch moves off `SPI(2)`.
+The microSD socket runs on a bit-banged SPI because the touch owns the last hardware SPI host. Expect a fraction of hardware SPI speed, and about a second of extra boot while the mount attempt fails on an empty slot. The card path has not been near a board.
 
 The touch callback runs from the pin IRQ. `xpt2046.py` calls your handler and then sleeps. Set a flag. Do not draw, allocate, or call `launcher.home()` from that handler. Do it from the loop.
 
@@ -58,58 +60,64 @@ ESP32-2432S028. ESP32-WROOM, 4 MB flash, no PSRAM, 2.8 inch ILI9341, resistive X
 
 The two-USB board inverts colours. Uncomment `display.invert(True)` after every `display_setup`, in `main.py` and in each app. That board's USB-C socket has no CC resistors, so a C-to-C cable often never enumerates. Use a USB-A to USB-C cable if the port is dead.
 
+## Storage
+
+An app is `apps/<name>.py` or `apps/<name>/__init__.py`, plus any extra files it needs under `apps/<name>/`. The name has to be a Python identifier; anything else is skipped, and so are dotfiles and `<name>.wifi` markers. There is no `__init__.py` at the root of `/apps` and the launcher does not need one: the record stores the bare name, and `launcher.prepare()` puts the app root on `sys.path` at launch.
+
+The microSD socket is CS 5, SCK 18, MISO 19, MOSI 23. Those are the VSPI controller's own pins, and the touch driver holds that controller at pins 25/32/39, so `machine.SDCard` cannot run while the touch is up. `cyd.mount_sd()` drives the socket with `machine.SoftSPI` instead, which toggles the pads directly and needs no controller. The card has to be FAT-formatted. Card apps live in `/sd/apps` with the same layout as `/apps`. A name that exists in both places launches from flash.
+
+Soft reset drops a mount, so `main.py` remounts at every boot: once for the menu scan, and again before a card app imports. The pin map is the one CYD projects publish. None of the SD path has run on a board.
+
 ## Files
 
 What you copy to the board is the repo root.
 
 ```
-boot.py           Wi-Fi only when an app is launching. Does not open the display.
-main.py           Menu, or import the chosen module.
-launcher.py       RTC record, home, launch, BOOT irq.
-library.py        Remote list. Connects only after the Library bar is tapped.
-cyd.py            Display, touch, Wi-Fi helper.
+boot.py           Board bring-up. Returns. Does not open the display.
+main.py           Menu, or import the chosen app.
+launcher.py       RTC record, app discovery, prepare, home, BOOT irq.
+cyd.py            Display, touch, radio helpers, SD mount.
+sdcard.py         microSD block driver, from micropython-lib.
 ili9341.py
 xpt2046.py
 xglcd_font.py     Imported by cyd.py. The 12x24 font file is not required.
-apps/             One module per app.
-secrets.py        Device only. Copy from secrets.example.py.
+apps/             One app per file or folder.
 ```
-
-An app is `apps/<name>.py` or `apps/<name>/__init__.py`. Names that are not identifiers are skipped. `/apps/__init__.py` has to exist or `import apps.tally` fails.
 
 ## Flash
 
-From this directory, after you have edited a device-local `secrets.py`:
+From this directory:
 
 ```
-cp secrets.example.py secrets.py
-mpremote cp boot.py main.py launcher.py library.py cyd.py ili9341.py xpt2046.py xglcd_font.py secrets.py :
+mpremote cp boot.py main.py launcher.py cyd.py sdcard.py ili9341.py xpt2046.py xglcd_font.py :
 mpremote mkdir :apps
-mpremote cp apps/__init__.py apps/tally.py :apps/
+mpremote cp apps/tally.py :apps/
 mpremote reset
 ```
 
-Do not commit `secrets.py`.
+No `secrets.py`, no credentials, nothing to edit first. Updating from an older copy: the record magic changed from `CYD1` to `CYD2`, so the first boot shows the menu and drops whatever the old record selected.
 
 ## Writing an app
 
 Top-level code runs on import. An `if __name__ == "__main__"` guard means the launcher imports the file and nothing happens.
 
-Import what you need, call `gc.collect()`, then `cyd.display_setup(320, 240, rotation=90, touch_handler=...)`. The handler sets a flag. The loop calls `launcher.home()` when `y` was at least 212, or when you otherwise want the menu. Do not open `SPI(1)` or `SPI(2)`. Do not call `connect_wifi`.
+Import what you need, call `gc.collect()`, then `cyd.display_setup(320, 240, rotation=90, touch_handler=...)`. The handler sets a flag. The loop calls `launcher.home()` when `y` was at least 212, or when you otherwise want the menu. Do not open `SPI(1)` or `SPI(2)`.
+
+An app that wants Wi-Fi calls `cyd.connect_wifi(ssid, password)` itself, after `display_setup`. That helper cycles the STA interface off and on first, because a soft reset can leave this chip with "Wifi Internal State Error". Keep the credentials in a file you do not commit. The launcher has no network code of its own.
 
 `apps/tally.py` is the smallest module that does this. It counts taps and draws a Home bar. No network, no font file.
 
 ## An app that starts its own AP
 
-`boot.py` joins the network in `secrets.py` before the app runs, unless the app claims the radio. Soft reset does not turn an AP off, so leaving that to the app would also leave the AP broadcasting after Home.
-
-For `apps/portal.py` (or `apps/portal/__init__.py`), add `/apps/portal.wifi` containing only:
+The launcher never joins a network, so the radio is idle when the app starts. The app calls `cyd.start_ap` itself. What marks an AP app is `/apps/<name>.wifi` (or `/sd/apps/<name>.wifi`) containing only:
 
 ```
 own
 ```
 
-`boot.py` reads that file, turns STA and AP off, and does not connect. The app then starts the AP. Password stays in the app, or in a file you do not commit. Eight characters minimum, or pass no password for an open network.
+That file is data, not an import. `launcher.owns_radio()` reads it when an app crashes twice: the give-up path then calls `launcher.home()`, whose soft reset runs `boot.py`, and `release_radio()` takes the AP down. Without the file, a crashed AP app falls back to the menu with the AP still up until the next reset.
+
+Password stays in the app, or in a file you do not commit. Eight characters minimum, or pass no password for an open network.
 
 ```python
 import cyd
@@ -118,21 +126,7 @@ ap = cyd.start_ap("cyd-setup", "change-me")
 print(ap.ifconfig())
 ```
 
-`start_ap` drops STA first, so the AP can pick a channel. Home, or a crash that returns to the menu, runs `boot.py` again with an empty RTC record. That turns the AP off and shows the list. It does not join `secrets.py`. The next app that wants the upstream network connects on its own launch.
-
-If you want both, do not write the `.wifi` file. Let `boot.py` join upstream, then call `cyd.start_ap("cyd-setup", "change-me", drop_sta=False)`. The AP has to use the STA channel. Home still tears the AP down.
-
-## Remote list
-
-The apps you can download do not live in this repo. They live in a separate repo, `cyd-apps`, plus `index.json`. This tree is the menu. That tree is the catalog. They change for different reasons, and a downloaded file should not be a commit here. It is not published yet.
-
-The board does not know that URL until you set `LIBRARY_URL` in `secrets.py`. Empty means the Library bar tells you to set it and does not connect. There is no built-in catalog.
-
-Tap Library. The menu connects, turns the panel off, and GETs the index. The panel comes back with up to seven names. A name that is already in `/apps` is marked `ok`. Tap one and it fetches every path in that entry into `/apps/.incoming`, then swaps the old app out. A one-file app lands as `/apps/<name>.py`. A folder app lands as `/apps/<name>/` with `__init__.py` inside. If a fetch fails, the previous app stays. The new files are not imported in this process. Menu soft-resets, and you launch it from the local list the same way as `tally`.
-
-An entry is either `name.py` or a folder of files under `name/`, plus an optional `name.wifi`. Eight files, 48 KB each, 128 KB for the app. The index is capped at 8 KB. `draw_text8x8` still truncates the name to 16 characters.
-
-HTTP on a machine the board can reach is the path that works. From the catalog repo, `python3 -m http.server 8000`, then `LIBRARY_URL = "http://<that-lan-ip>:8000/index.json"`. Do not point it at `127.0.0.1` on a different computer. HTTPS is implemented, and the panel is released before the socket opens, because a TLS handshake on this chip is short of contiguous heap. I have not confirmed GitHub raw from a board. If that fails, serve the same files over HTTP on the LAN. The catalog apps assume this launcher is already on the board. They import `cyd` and `launcher`. They are not a second copy of the drivers.
+If the app also wants upstream Wi-Fi, it connects STA itself first and then calls `cyd.start_ap("cyd-setup", "change-me", drop_sta=False)`. The AP then has to use the STA channel. Home tears both down.
 
 ## If the board wedges
 
@@ -142,4 +136,4 @@ Ctrl-C on the REPL, then `os.remove("main.py")` if the dispatcher is the problem
 
 ## Credits
 
-`ili9341.py`, `xpt2046.py`, and `xglcd_font.py` are from [rdagger/micropython-ili9341](https://github.com/rdagger/micropython-ili9341), MIT. `cyd.py` is the board helper in this repo. See `THIRD_PARTY.md`.
+`ili9341.py`, `xpt2046.py`, and `xglcd_font.py` are from [rdagger/micropython-ili9341](https://github.com/rdagger/micropython-ili9341), MIT. `sdcard.py` is from [micropython-lib](https://github.com/micropython/micropython-lib), `micropython/drivers/storage/sdcard`, MIT. `cyd.py` is the board helper in this repo. See `THIRD_PARTY.md`.

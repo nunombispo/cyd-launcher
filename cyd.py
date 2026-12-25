@@ -1,4 +1,4 @@
-from machine import Pin, SPI, PWM, Timer
+from machine import Pin, SPI, SoftSPI, PWM, Timer
 from time import sleep
 from ili9341 import Display, color565
 from xglcd_font import XglcdFont
@@ -161,6 +161,32 @@ def start_ap(ssid, password="", drop_sta=True):
     else:
         ap.config(essid=ssid, authmode=network.AUTH_OPEN)
     return ap
+
+
+_sd = {"mounted": False}
+
+
+def mount_sd(mount="/sd", cs=5, sck=18, mosi=23, miso=19, baudrate=1000000):
+    """Mount the microSD socket at /sd over bit-banged SPI.
+
+    The socket sits on the VSPI pins (CS 5, SCK 18, MISO 19, MOSI 23) and the
+    touch driver owns the VSPI controller, so the card runs on machine.SoftSPI.
+    The card has to be FAT-formatted. False when the card is absent or the
+    mount fails. Soft reset drops the mount and this flag together.
+    """
+    if _sd["mounted"]:
+        return True
+    import os
+
+    try:
+        import sdcard
+        spi = SoftSPI(baudrate=baudrate, sck=Pin(sck), mosi=Pin(mosi), miso=Pin(miso))
+        card = sdcard.SDCard(spi, Pin(cs, Pin.OUT))
+        os.mount(card, mount)
+        _sd["mounted"] = True
+        return True
+    except Exception:
+        return False
 
 
 def get_font():

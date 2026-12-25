@@ -37,3 +37,10 @@ SOFTWARE.
 `cyd.py` is the board helper in this repo. The unused `urequests` import was
 removed so the menu boots on a stock ESP32 firmware that does not ship that
 module. Pins are unchanged.
+
+## SD card driver
+
+`sdcard.py` is from [micropython-lib](https://github.com/micropython/micropython-lib),
+`micropython/drivers/storage/sdcard`, module version 0.2.1. The module
+directory ships no separate license file, so the micropython-lib top-level
+license applies: MIT.

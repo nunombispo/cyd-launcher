@@ -1,4 +1,4 @@
-# Dispatcher. Shows the menu, or imports the module named in RTC memory.
+# Dispatcher. Shows the menu, or imports the app named in RTC memory.
 # A soft reset from the raw REPL (mpremote) skips this file. Apps must
 # init the display themselves so they still run standalone.
 import sys
@@ -19,22 +19,27 @@ def _log(exc):
         sys.print_exception(exc)
 
 
-def _run(module_name):
-    __import__(module_name)
+def _run(token):
+    from_card, _name = launcher.parse(token)
+    if from_card:
+        import cyd
+        if not cyd.mount_sd():
+            raise RuntimeError("no sd card")
+    __import__(launcher.prepare(token))
 
 
 def main():
-    module_name, fails = launcher.read()
-    if module_name:
-        if not launcher.begin(module_name, fails):
-            _log(RuntimeError("gave up on " + module_name))
-            owned = launcher.owns_radio(module_name)
+    token, fails = launcher.read()
+    if token:
+        if not launcher.begin(token, fails):
+            _log(RuntimeError("gave up on " + token))
+            owned = launcher.owns_radio(token)
             launcher.clear()
             if owned:
                 launcher.home()
         else:
             try:
-                _run(module_name)
+                _run(token)
             except Exception as exc:
                 _log(exc)
                 launcher.clear()
@@ -44,11 +49,10 @@ def main():
 
 def menu():
     import gc
-    import os
     import cyd
-    from ili9341 import color565
 
     gc.collect()
+    cyd.mount_sd()
     display, backlight, _touch = cyd.display_setup(
         320, 240, rotation=90, touch_handler=_on_menu_touch
     )
@@ -56,70 +60,29 @@ def menu():
     # Two-USB CYD only. Colours are inverted on that panel.
     # display.invert(True)
 
-    names = _scan()
+    tokens = launcher.discover(sd=True)
     global _pending
-    _pending = {"i": None, "names": names, "lib": False}
-    _draw(display, names)
+    _pending = {"i": None, "names": tokens}
+    _draw(display, tokens)
 
-    while _pending["i"] is None and not _pending["lib"]:
+    while _pending["i"] is None:
         time.sleep_ms(50)
-    if _pending["lib"]:
-        import library
-        library.show(display, backlight, _touch)
-        return
-    launcher.launch("apps." + names[_pending["i"]])
+    launcher.launch(tokens[_pending["i"]])
 
 
 def _on_menu_touch(x, y):
     # Pin IRQ. Set a flag only. Do not draw, allocate, or reset here.
     if not _pending:
         return
-    if y >= 212:
-        _pending["lib"] = True
-        return
     names = _pending["names"]
     if not names:
         return
     row = (y - 28) // 24
-    if 0 <= row < len(names) and (32 + row * 24) <= 188:
+    if 0 <= row < len(names) and (32 + row * 24) <= 200:
         _pending["i"] = row
 
 
-def _app_name(entry):
-    if entry.startswith(".") or not entry.isidentifier():
-        return None
-    return entry
-
-
-def _scan():
-    import os
-
-    found = []
-    try:
-        entries = os.listdir("/apps")
-    except OSError:
-        return found
-    for entry in entries:
-        if entry.endswith(".py"):
-            if entry == "__init__.py":
-                continue
-            name = _app_name(entry[:-3])
-            if name:
-                found.append(name)
-            continue
-        name = _app_name(entry)
-        if not name:
-            continue
-        try:
-            os.stat("/apps/" + entry + "/__init__.py")
-        except OSError:
-            continue
-        found.append(name)
-    found.sort()
-    return found
-
-
-def _draw(display, names):
+def _draw(display, tokens):
     from ili9341 import color565
 
     black = color565(0, 0, 0)
@@ -128,16 +91,14 @@ def _draw(display, names):
     display.clear(black)
     display.fill_rectangle(0, 0, 320, 24, yellow)
     display.draw_text8x8(8, 8, "Apps", black, background=yellow)
-    display.fill_rectangle(0, 212, 320, 28, yellow)
-    display.draw_text8x8(8, 220, "Library", black, background=yellow)
-    if not names:
-        display.draw_text8x8(8, 40, "No apps in /apps", white)
+    if not tokens:
+        display.draw_text8x8(8, 40, "No apps", white)
         return
-    for i, name in enumerate(names):
+    for i, token in enumerate(tokens):
         y = 32 + i * 24
-        if y > 188:
+        if y > 200:
             break
-        display.draw_text8x8(8, y + 8, name[:_LABEL_MAX], white)
+        display.draw_text8x8(8, y + 8, token[:_LABEL_MAX], white)
 
 
 main()

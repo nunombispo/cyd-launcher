@@ -1,5 +1,7 @@
-# Wi-Fi only. Must return. Do not init the display here: boot.py globals
+# Board bring-up. Must return. Do not init the display here: boot.py globals
 # survive into main.py, and a leftover Display holds the SPI host.
+# The launcher never connects to a network. An app that wants Wi-Fi calls
+# cyd.connect_wifi itself, once its screen is up.
 import esp32
 import gc
 
@@ -13,15 +15,10 @@ try:
     import cyd
     import launcher
 
-    # Soft reset keeps the radio. Drop a previous app's AP either way.
-    # The menu does not use the network, and a launch soft-resets again,
-    # so connecting here would only delay the list.
+    # Soft reset keeps the radio. Drop a previous app's AP or STA either way.
     cyd.release_radio()
-    module_name, _fails = launcher.read()
-    if module_name and not launcher.owns_radio(module_name):
-        import secrets
-        cyd.connect_wifi(secrets.WIFI_SSID, secrets.WIFI_PASSWORD)
-    elif module_name:
-        print("wifi: app owns the radio")
+    token, _fails = launcher.read()
+    if token:
+        print("app:", token)
 except Exception as exc:
-    print("wifi", exc)
+    print("boot", exc)
