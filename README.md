@@ -34,7 +34,7 @@ The app is the only Python program loaded. It can take the framebuffer without t
 
 The launcher never opens a network connection, and there is no credentials file to create before the menu works. An app that wants Wi-Fi connects itself, after its screen is up.
 
-You can leave an app without a serial cable. The contract is a Home bar at `y >= 212`. A short press on BOOT (GPIO 0) does the same thing: `launcher.home()` clears the record and soft-resets. The `Pin` is stored on the `launcher` module. A local that nobody references gets collected, and the IRQ goes with it.
+You can leave an app without a serial cable. A short press on BOOT (GPIO 0) calls `launcher.home()`, which clears the record and soft-resets into the menu. That button is the only way back; an app does not have to draw an exit control. The `Pin` is stored on the `launcher` module. A local that nobody references gets collected, and the IRQ goes with it.
 
 A crashing app does not stay selected. A Python exception returns you to the menu. Two resets that skip the exception handler abandon that module instead of boot-looping it.
 
@@ -48,7 +48,7 @@ The microSD socket runs on a bit-banged SPI because the touch owns the last hard
 
 The touch callback runs from the pin IRQ. `xpt2046.py` calls your handler and then sleeps. Set a flag. Do not draw, allocate, or call `launcher.home()` from that handler. Do it from the loop.
 
-BOOT is the download-mode strap. Tap it. Hold it across the reset that `home()` triggers and the chip comes up in the ROM downloader instead of the menu.
+BOOT is the download-mode strap, and it is the only way back to the menu. Tap it. Hold it across the reset that `home()` triggers and the chip comes up in the ROM downloader instead of the menu.
 
 `boot.py` has to return, or USB serial is late. A soft reset from the raw REPL, which is what `mpremote` uses, skips `main.py`. Each app calls `display_setup` itself so `mpremote run apps/tally.py` still works.
 
@@ -101,11 +101,11 @@ There is no credentials file to create or edit first. Updating from an older cop
 
 Top-level code runs on import. An `if __name__ == "__main__"` guard means the launcher imports the file and nothing happens.
 
-Import what you need, call `gc.collect()`, then `cyd.display_setup(320, 240, rotation=90, touch_handler=...)`. The handler sets a flag. The loop calls `launcher.home()` when `y` was at least 212, or when you otherwise want the menu. Do not open `SPI(1)` or `SPI(2)`.
+Import what you need, call `gc.collect()`, then `cyd.display_setup(320, 240, rotation=90, touch_handler=...)`. The handler sets a flag. A short press on BOOT returns to the menu, so the app does not have to draw an exit control; if it wants one anyway, its loop can call `launcher.home()`. Do not open `SPI(1)` or `SPI(2)`.
 
 An app that wants Wi-Fi calls `cyd.connect_wifi(ssid, password)` itself, after `display_setup`. That helper cycles the STA interface off and on first, because a soft reset can leave this chip with "Wifi Internal State Error". Keep the credentials in a file you do not commit. The launcher has no network code of its own.
 
-`apps/tally.py` is the smallest module that does this. It counts taps and draws a Home bar.
+`apps/tally.py` is the smallest module that does this. It counts taps.
 
 ## If the board wedges
 
